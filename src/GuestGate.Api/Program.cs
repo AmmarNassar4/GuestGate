@@ -80,6 +80,8 @@ static async Task<bool> TryInitializeDatabaseAsync(IServiceProvider services, Mi
             var db = scope.ServiceProvider.GetRequiredService<AppDb>();
             await db.Database.EnsureCreatedAsync(ct);
             await ConsentSchemaInitializer.EnsureConsentRequestsTableAsync(db);
+            await ConsentSchemaInitializer.EnsureConsentPdfTemplatesTableAsync(db);
+            await ConsentPdfWriter.EnsureSeededAsync(db);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -153,6 +155,7 @@ app.MapGuestFlowEndpoints();
 app.MapConsentsEndpoints();
 app.MapKioskStateEndpoints();
 app.MapPhoneEndpoints();
+app.MapAdminConsentTemplatesEndpoints();
 
 app.MapGet("/api/kiosk/screensaver", (IConfiguration cfg) =>
 {

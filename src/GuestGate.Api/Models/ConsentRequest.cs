@@ -16,6 +16,10 @@ namespace GuestGate.Api.Models
         public bool Accepted { get; set; }
         public string? SignatureImageDataUrl { get; set; }
         public string? PdfPath { get; set; }
+        // Card and layout in force when the guest signed, so later edits in /admin never
+        // change an already-signed consent. Null = signed before templates were managed.
+        public int? TemplateId { get; set; }
+        public string? TemplateLayoutJson { get; set; }
         public DateTime? SignedAt { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }

@@ -152,7 +152,7 @@ internal static partial class ConsentsEndpoints
             var request = await db.ConsentRequests.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
             if (request is null || request.Status != ConsentStatus.Signed) return Results.NotFound();
 
-            return Results.File(pdfWriter.Build(request), "application/pdf", fileName);
+            return Results.File(await pdfWriter.BuildAsync(request, ct), "application/pdf", fileName);
         });
 
         api.MapDelete("/consents/active", CancelActiveConsentsForKidAsync);
@@ -213,6 +213,7 @@ internal static partial class ConsentsEndpoints
             request.SignedAt = DateTime.UtcNow;
             request.Status = ConsentStatus.Signed;
             request.PdfPath = pdfWriter.CreateDownloadPath(request);
+            await pdfWriter.AttachActiveTemplateAsync(request, ct);
             await db.SaveChangesAsync(ct);
 
             await ConsentRequestMaintenance.NotifyConsentChangedAsync(hub, request.Kid, request.Id, ConsentStatus.Signed, request.PdfPath, ct);

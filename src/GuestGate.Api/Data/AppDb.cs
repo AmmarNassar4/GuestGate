@@ -10,6 +10,7 @@ namespace GuestGate.Api.Data
         public DbSet<Guest> Guests => Set<Guest>();
         public DbSet<KioskSession> KioskSessions => Set<KioskSession>();
         public DbSet<ConsentRequest> ConsentRequests => Set<ConsentRequest>();
+        public DbSet<ConsentPdfTemplate> ConsentPdfTemplates => Set<ConsentPdfTemplate>();
 
         // Every DateTime in this app is stored as UTC, but datetime2 round-trips with
         // Kind=Unspecified, which System.Text.Json serializes without the 'Z' suffix —
@@ -36,6 +37,8 @@ namespace GuestGate.Api.Data
             b.Entity<ConsentRequest>().Property(x => x.IdentityNumber).HasMaxLength(80);
             b.Entity<ConsentRequest>().Property(x => x.CheckInTime).HasMaxLength(50);
             b.Entity<ConsentRequest>().Property(x => x.Language).HasMaxLength(5);
+            b.Entity<ConsentPdfTemplate>().Property(x => x.Name).HasMaxLength(200);
+            b.Entity<ConsentPdfTemplate>().Property(x => x.FileName).HasMaxLength(260);
             b.Entity<ConsentRequest>().Property(x => x.Status)
                 .HasMaxLength(20)
                 .HasConversion(
@@ -73,6 +76,10 @@ namespace GuestGate.Api.Data
                         case ConsentRequest cr:
                             if (e.State == EntityState.Added && cr.CreatedAt == default) cr.CreatedAt = now;
                             cr.UpdatedAt = now;
+                            break;
+                        case ConsentPdfTemplate pt:
+                            if (e.State == EntityState.Added && pt.CreatedAt == default) pt.CreatedAt = now;
+                            pt.UpdatedAt = now;
                             break;
                     }
                 }

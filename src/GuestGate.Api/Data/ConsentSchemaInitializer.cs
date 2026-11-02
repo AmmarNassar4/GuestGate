@@ -48,6 +48,18 @@ BEGIN
 END
 ");
 
+        await db.Database.ExecuteSqlRawAsync(@"
+IF COL_LENGTH(N'dbo.ConsentRequests', N'TemplateId') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[ConsentRequests] ADD [TemplateId] int NULL;
+END
+
+IF COL_LENGTH(N'dbo.ConsentRequests', N'TemplateLayoutJson') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[ConsentRequests] ADD [TemplateLayoutJson] nvarchar(max) NULL;
+END
+");
+
         // LOCK_TIMEOUT keeps a blocked CREATE INDEX from queueing a Sch-M lock behind
         // a busy table and stalling every other query behind it; it fails fast instead
         // and the startup retry loop tries again later.
@@ -58,6 +70,30 @@ BEGIN
     CREATE INDEX [IX_ConsentRequests_Status_CreatedAt]
         ON [dbo].[ConsentRequests] ([Status], [CreatedAt])
         INCLUDE ([Kid], [PdfPath]);
+END
+");
+    }
+
+    public static async Task EnsureConsentPdfTemplatesTableAsync(AppDb db)
+    {
+        if (!db.Database.IsSqlServer()) return;
+
+        await db.Database.ExecuteSqlRawAsync(@"
+IF OBJECT_ID(N'[dbo].[ConsentPdfTemplates]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[ConsentPdfTemplates]
+    (
+        [Id] int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_ConsentPdfTemplates] PRIMARY KEY,
+        [Name] nvarchar(200) NOT NULL,
+        [FileName] nvarchar(260) NOT NULL,
+        [PdfBytes] varbinary(max) NOT NULL,
+        [LayoutJson] nvarchar(max) NOT NULL,
+        [PageCount] int NOT NULL,
+        [IsActive] bit NOT NULL,
+        [IsArchived] bit NOT NULL,
+        [CreatedAt] datetime2 NOT NULL,
+        [UpdatedAt] datetime2 NOT NULL
+    );
 END
 ");
     }
