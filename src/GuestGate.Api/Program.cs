@@ -66,11 +66,75 @@ app.UseSerilogRequestLogging(opts =>
     };
 });
 
-using (var scope = app.Services.CreateScope())
+// Database initialization must never take the API down: during an overlapped IIS
+// recycle the outgoing worker can still hold locks on ConsentRequests, making the
+// CREATE INDEX / DDL here fail transiently. Retry briefly, then start serving anyway
+// and keep retrying in the background until it succeeds.
+static async Task<bool> TryInitializeDatabaseAsync(IServiceProvider services, Microsoft.Extensions.Logging.ILogger logger, int attempts, TimeSpan delay, CancellationToken ct)
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDb>();
-    await db.Database.EnsureCreatedAsync();
-    await ConsentSchemaInitializer.EnsureConsentRequestsTableAsync(db);
+    for (var attempt = 1; attempt <= attempts; attempt++)
+    {
+        try
+        {
+            using var scope = services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDb>();
+            await db.Database.EnsureCreatedAsync(ct);
+            await ConsentSchemaInitializer.EnsureConsentRequestsTableAsync(db);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Database initialization attempt {Attempt}/{Attempts} failed.", attempt, attempts);
+            if (attempt < attempts)
+            {
+                try { await Task.Delay(delay, ct); }
+                catch (OperationCanceledException) { return false; }
+            }
+        }
+    }
+
+    return false;
+}
+
+if (!await TryInitializeDatabaseAsync(app.Services, app.Logger, attempts: 3, TimeSpan.FromSeconds(3), CancellationToken.None))
+{
+    app.Logger.LogError("Database initialization failed; starting the API anyway and retrying in the background.");
+    _ = Task.Run(async () =>
+    {
+        var stopping = app.Lifetime.ApplicationStopping;
+        while (!stopping.IsCancellationRequested)
+        {
+            try { await Task.Delay(TimeSpan.FromSeconds(30), stopping); }
+            catch (OperationCanceledException) { break; }
+
+            if (await TryInitializeDatabaseAsync(app.Services, app.Logger, attempts: 1, TimeSpan.Zero, stopping))
+            {
+                app.Logger.LogInformation("Database initialization completed after background retry.");
+                break;
+            }
+        }
+    });
+}
+
+// Consent PDFs are no longer stored on disk (they are regenerated per download from
+// the database). Purge any files left behind by older versions so nothing is retained
+// and the static-file middleware never serves a stale copy.
+try
+{
+    var legacyConsentsDir = Path.Combine(app.Environment.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"), "consents");
+    if (Directory.Exists(legacyConsentsDir))
+    {
+        var leftoverPdfs = Directory.GetFiles(legacyConsentsDir, "*.pdf");
+        foreach (var pdf in leftoverPdfs) File.Delete(pdf);
+        if (leftoverPdfs.Length > 0)
+        {
+            app.Logger.LogInformation("Deleted {Count} legacy consent PDF file(s) from {Directory}.", leftoverPdfs.Length, legacyConsentsDir);
+        }
+    }
+}
+catch (Exception ex)
+{
+    app.Logger.LogWarning(ex, "Failed to clean up legacy consent PDF files.");
 }
 
 app.UseSwagger();
@@ -88,6 +152,7 @@ app.MapSessionManagementEndpoints();
 app.MapGuestFlowEndpoints();
 app.MapConsentsEndpoints();
 app.MapKioskStateEndpoints();
+app.MapPhoneEndpoints();
 
 app.MapGet("/api/kiosk/screensaver", (IConfiguration cfg) =>
 {

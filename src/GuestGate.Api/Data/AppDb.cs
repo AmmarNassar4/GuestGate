@@ -1,5 +1,6 @@
 using GuestGate.Api.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace GuestGate.Api.Data
 {
     public class AppDb : DbContext
@@ -9,6 +10,20 @@ namespace GuestGate.Api.Data
         public DbSet<Guest> Guests => Set<Guest>();
         public DbSet<KioskSession> KioskSessions => Set<KioskSession>();
         public DbSet<ConsentRequest> ConsentRequests => Set<ConsentRequest>();
+
+        // Every DateTime in this app is stored as UTC, but datetime2 round-trips with
+        // Kind=Unspecified, which System.Text.Json serializes without the 'Z' suffix —
+        // browsers then parse it as LOCAL time and expiry checks drift by the timezone
+        // offset. Stamping Kind=Utc on materialization keeps the 'Z' on the wire.
+        private sealed class UtcDateTimeConverter : ValueConverter<DateTime, DateTime>
+        {
+            public UtcDateTimeConverter() : base(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc)) { }
+        }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+        }
         protected override void OnModelCreating(ModelBuilder b)
         {
             b.Entity<Template>().HasKey(t => t.Id);

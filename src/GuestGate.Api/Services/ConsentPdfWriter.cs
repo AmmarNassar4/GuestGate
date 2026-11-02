@@ -6,30 +6,21 @@ namespace GuestGate.Api.Services
 {
     public interface IConsentPdfWriter
     {
-        Task<string> WriteAsync(ConsentRequest request, CancellationToken cancellationToken = default);
+        string CreateDownloadPath(ConsentRequest request);
+        byte[] Build(ConsentRequest request);
     }
 
+    // The PDF is never stored on disk: CreateDownloadPath only mints the URL kept in
+    // ConsentRequest.PdfPath, and the /consents/{fileName} endpoint regenerates the
+    // document from the database row on every download.
     public class ConsentPdfWriter : IConsentPdfWriter
     {
-        private readonly IWebHostEnvironment _environment;
-
-        public ConsentPdfWriter(IWebHostEnvironment environment)
+        public string CreateDownloadPath(ConsentRequest request)
         {
-            _environment = environment;
+            return $"/consents/consent-{request.Id}-{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
         }
 
-        public async Task<string> WriteAsync(ConsentRequest request, CancellationToken cancellationToken = default)
-        {
-            var consentsDir = Path.Combine(_environment.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"), "consents");
-            Directory.CreateDirectory(consentsDir);
-
-            var fileName = $"consent-{request.Id}-{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
-            var physicalPath = Path.Combine(consentsDir, fileName);
-
-            var pdf = BuildPdf(request);
-            await File.WriteAllBytesAsync(physicalPath, pdf, cancellationToken);
-            return $"/consents/{fileName}";
-        }
+        public byte[] Build(ConsentRequest request) => BuildPdf(request);
 
         private static byte[] BuildPdf(ConsentRequest request)
         {
@@ -53,9 +44,8 @@ namespace GuestGate.Api.Services
             };
             lines.AddRange(WrapForPdf(terms, 92));
 
-            var signatureBytes = TryReadDataUrlImage(request.SignatureImageDataUrl);
-            var signatureSize = TryGetJpegSize(signatureBytes);
-            var hasSignature = signatureBytes.Length > 0 && signatureSize is not null;
+            var signature = TryReadSignatureImage(TryReadDataUrlImage(request.SignatureImageDataUrl));
+            var hasSignature = signature is not null;
 
             var content = new StringBuilder();
             content.AppendLine("BT");
@@ -76,9 +66,9 @@ namespace GuestGate.Api.Services
 
             content.AppendLine(FormattableString.Invariant($"0 0 0 RG {sigBoxX} {sigBoxY} {sigBoxW} {sigBoxH} re S"));
             content.AppendLine($"BT /F1 12 Tf 50 150 Td <{ToPdfUnicodeHex("Guest signature:")}> Tj ET");
-            if (hasSignature && signatureSize is { } sigSize)
+            if (signature is { } sig)
             {
-                var fitted = FitInside(sigSize.Width, sigSize.Height, sigBoxX + sigPad, sigBoxY + sigPad, sigBoxW - sigPad * 2, sigBoxH - sigPad * 2);
+                var fitted = FitInside(sig.Width, sig.Height, sigBoxX + sigPad, sigBoxY + sigPad, sigBoxW - sigPad * 2, sigBoxH - sigPad * 2);
                 content.AppendLine(FormattableString.Invariant($"q {fitted.W:0.###} 0 0 {fitted.H:0.###} {fitted.X:0.###} {fitted.Y:0.###} cm /Sig Do Q"));
             }
 
@@ -95,9 +85,9 @@ namespace GuestGate.Api.Services
             var contentBytes = Encoding.UTF8.GetBytes(content.ToString());
             objects.Add(StreamObject(contentBytes, ""));
 
-            if (hasSignature && signatureSize is { } size)
+            if (signature is { } image)
             {
-                objects.Add(StreamObject(signatureBytes, $" /Type /XObject /Subtype /Image /Width {size.Width} /Height {size.Height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"));
+                objects.Add(StreamObject(image.Data, $" /Type /XObject /Subtype /Image /Width {image.Width} /Height {image.Height}{image.Dictionary}"));
             }
 
             return ComposePdf(objects);
@@ -110,6 +100,64 @@ namespace GuestGate.Api.Services
             var w = imageWidth * scale;
             var h = imageHeight * scale;
             return (boxX + (boxW - w) / 2, boxY + (boxH - h) / 2, w, h);
+        }
+
+        private sealed record SignatureImage(byte[] Data, int Width, int Height, string Dictionary);
+
+        // JPEG = legacy browser-rendered signatures; PNG = signatures rendered by
+        // SignatureRenderer. PNG pixel data is embedded as-is: PDF's Flate filter
+        // with the PNG predictor reads IDAT data directly.
+        private static SignatureImage? TryReadSignatureImage(byte[] bytes)
+        {
+            if (TryGetJpegSize(bytes) is { } jpeg)
+            {
+                return new SignatureImage(bytes, jpeg.Width, jpeg.Height, " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode");
+            }
+
+            return TryReadPng(bytes);
+        }
+
+        private static SignatureImage? TryReadPng(byte[] bytes)
+        {
+            ReadOnlySpan<byte> magic = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            if (bytes.Length < 33 || !bytes.AsSpan(0, 8).SequenceEqual(magic)) return null;
+
+            int width = 0, height = 0, colors = 0;
+            using var idat = new MemoryStream();
+            var i = 8;
+            while (i + 8 <= bytes.Length)
+            {
+                var length = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(i));
+                var type = Encoding.ASCII.GetString(bytes, i + 4, 4);
+                var dataStart = i + 8;
+                if (length < 0 || dataStart + length + 4 > bytes.Length) return null;
+
+                if (type == "IHDR")
+                {
+                    width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(dataStart));
+                    height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(dataStart + 4));
+                    var bitDepth = bytes[dataStart + 8];
+                    var colorType = bytes[dataStart + 9];
+                    var interlace = bytes[dataStart + 12];
+                    colors = colorType switch { 0 => 1, 2 => 3, _ => 0 };
+                    if (bitDepth != 8 || colors == 0 || interlace != 0) return null;
+                }
+                else if (type == "IDAT")
+                {
+                    idat.Write(bytes, dataStart, length);
+                }
+                else if (type == "IEND")
+                {
+                    break;
+                }
+
+                i = dataStart + length + 4;
+            }
+
+            if (width <= 0 || height <= 0 || idat.Length == 0) return null;
+            var colorSpace = colors == 1 ? "/DeviceGray" : "/DeviceRGB";
+            return new SignatureImage(idat.ToArray(), width, height,
+                $" /ColorSpace {colorSpace} /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors {colors} /BitsPerComponent 8 /Columns {width} >>");
         }
 
         private static (int Width, int Height)? TryGetJpegSize(byte[] bytes)

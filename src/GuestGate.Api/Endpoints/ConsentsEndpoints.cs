@@ -9,8 +9,11 @@ using System.Text.Json;
 
 namespace GuestGate.Api.Endpoints;
 
-internal static class ConsentsEndpoints
+internal static partial class ConsentsEndpoints
 {
+    [System.Text.RegularExpressions.GeneratedRegex(@"^consent-(\d+)(?:-\d+)?\.pdf$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex ConsentPdfFileName();
+
     public static IEndpointRouteBuilder MapConsentsEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api");
@@ -138,6 +141,20 @@ internal static class ConsentsEndpoints
             return Results.Ok(ToConsentDto(request, activeLifetime));
         });
 
+        // Consent PDF download: generated on the fly from the database row, so no
+        // document ever lives on disk. Accepts both the current and the legacy
+        // timestamped file names stored in ConsentRequest.PdfPath.
+        app.MapGet("/consents/{fileName}", async Task<IResult> (string fileName, AppDb db, IConsentPdfWriter pdfWriter, CancellationToken ct) =>
+        {
+            var match = ConsentPdfFileName().Match(fileName);
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var id)) return Results.NotFound();
+
+            var request = await db.ConsentRequests.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (request is null || request.Status != ConsentStatus.Signed) return Results.NotFound();
+
+            return Results.File(pdfWriter.Build(request), "application/pdf", fileName);
+        });
+
         api.MapDelete("/consents/active", CancelActiveConsentsForKidAsync);
         app.MapPost("/api/consents/cancel", async Task<IResult> (string kid, bool? force, AppDb db, IHubContext<GuestHub> hub, ILoggerFactory loggerFactory, CancellationToken ct) =>
         {
@@ -162,36 +179,44 @@ internal static class ConsentsEndpoints
         api.MapPost("/consents/{id:int}/sign", async Task<IResult> (int id, ConsentSignDto body, AppDb db, IConsentPdfWriter pdfWriter, IHubContext<GuestHub> hub, IOptions<ConsentRequestOptions> consentOptions, CancellationToken ct) =>
         {
             if (body is null) return Results.BadRequest(new { error = "Invalid payload" });
-            if (!body.accepted) return Results.BadRequest(new { error = "The terms must be accepted before signing." });
-            if (string.IsNullOrWhiteSpace(body.signatureImage)) return Results.BadRequest(new { error = "signatureImage is required" });
 
             var request = await db.ConsentRequests.FirstOrDefaultAsync(x => x.Id == id, ct);
-            if (request is null) return Results.NotFound(new { error = "Consent request not found" });
-            if (request.Status == ConsentStatus.Signed) return Results.Conflict(new { error = "Consent request is already signed", pdfPath = request.PdfPath });
+            var lang = body.language ?? request?.Language;
+            if (request is null) return Results.NotFound(new { error = ConsentTexts.Get(lang, "notFound") });
+            if (!body.accepted) return Results.BadRequest(new { error = ConsentTexts.Get(lang, "mustAccept"), code = "mustAccept" });
+
+            string? signatureImage = body.signatureImage;
+            if (body.signature is not null)
+            {
+                signatureImage = SignatureRenderer.TryRender(body.signature, out var rendered) ? rendered : null;
+            }
+            if (string.IsNullOrWhiteSpace(signatureImage)) return Results.BadRequest(new { error = ConsentTexts.Get(lang, "mustSign"), code = "mustSign" });
+
+            if (request.Status == ConsentStatus.Signed) return Results.Conflict(new { error = ConsentTexts.Get(lang, "alreadySigned"), pdfPath = request.PdfPath });
             if (ConsentRequestMaintenance.IsExpired(request, DateTime.UtcNow, consentOptions.Value.ActiveLifetime))
             {
                 request.Status = ConsentStatus.Cancelled;
                 request.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
                 await ConsentRequestMaintenance.NotifyConsentChangedAsync(hub, request, ct);
-                return Results.Conflict(new { error = "Consent request expired" });
+                return Results.Conflict(new { error = ConsentTexts.Get(lang, "expired") });
             }
 
             if (!ConsentRequestMaintenance.IsActive(request.Status))
             {
-                return Results.Conflict(new { error = "Consent request is no longer active" });
+                return Results.Conflict(new { error = ConsentTexts.Get(lang, "inactive") });
             }
 
             request.Accepted = true;
             request.Language = ConsentTermsLoader.NormalizeLanguage(body.language ?? request.Language);
-            request.SignatureImageDataUrl = body.signatureImage;
+            request.SignatureImageDataUrl = signatureImage;
             request.SignedAt = DateTime.UtcNow;
             request.Status = ConsentStatus.Signed;
-            request.PdfPath = await pdfWriter.WriteAsync(request, ct);
+            request.PdfPath = pdfWriter.CreateDownloadPath(request);
             await db.SaveChangesAsync(ct);
 
             await ConsentRequestMaintenance.NotifyConsentChangedAsync(hub, request.Kid, request.Id, ConsentStatus.Signed, request.PdfPath, ct);
-            return Results.Ok(new { ok = true, id = request.Id, pdfPath = request.PdfPath });
+            return Results.Ok(new { ok = true, id = request.Id, pdfPath = request.PdfPath, message = ConsentTexts.Get(request.Language, "saved") });
         });
 
         return app;
@@ -213,7 +238,9 @@ internal static class ConsentsEndpoints
             accepted = request.Accepted,
             signedAt = request.SignedAt,
             expiresAt = ConsentRequestMaintenance.GetExpiresAtUtc(request, activeLifetime),
-            pdfPath = request.PdfPath
+            expiresInMs = ConsentRequestMaintenance.GetExpiresInMs(request, DateTime.UtcNow, activeLifetime),
+            pdfPath = request.PdfPath,
+            views = ConsentTexts.BuildViews(request)
         };
     }
 
@@ -267,29 +294,5 @@ internal static class ConsentsEndpoints
         return false;
     }
 
-    private static bool TryParseKid(string? value, out int kid)
-    {
-        kid = 0;
-        var text = (value ?? string.Empty).Trim();
-        if (text.Length == 0) return false;
-
-        if (int.TryParse(text, out kid) && kid > 0) return true;
-
-        if (text.StartsWith("KIOSK-", StringComparison.OrdinalIgnoreCase))
-        {
-            return int.TryParse(text[6..], out kid) && kid > 0;
-        }
-
-        if (text.StartsWith("KIOSK", StringComparison.OrdinalIgnoreCase))
-        {
-            return int.TryParse(text[5..], out kid) && kid > 0;
-        }
-
-        if (text.StartsWith("K", StringComparison.OrdinalIgnoreCase))
-        {
-            return int.TryParse(text[1..], out kid) && kid > 0;
-        }
-
-        return false;
-    }
+    private static bool TryParseKid(string? value, out int kid) => GuestHub.TryParseKid(value, out kid);
 }

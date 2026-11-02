@@ -5,21 +5,22 @@ namespace GuestGate.Api.Services;
 
 internal static class GuestFormBuilder
 {
-    public static string BuildGuestFormConfigJson(string tplId, string templateJson, string prefillJson)
+    // `template`/`prefill` stay for the reception desktop app; the web pages only
+    // render `fields`, which GuestFormSchema has already resolved for them.
+    public static string BuildGuestFormConfigJson(string tplId, string templateJson, string prefillJson, int sessionId, DateTime expiresAtUtc)
     {
         var safeTemplate = FilterTemplateForGuest(templateJson);
         var safePrefill = FilterJsonObjectByGuestVisibleFields(prefillJson, templateJson);
         return JsonSerializer.Serialize(new
         {
             templateId = tplId,
+            sessionId,
+            expiresAt = expiresAtUtc,
+            expiresInMs = Math.Max(0, (long)(expiresAtUtc - DateTime.UtcNow).TotalMilliseconds),
+            fields = GuestFormSchema.BuildFields(templateJson, prefillJson),
             template = JsonDocument.Parse(safeTemplate).RootElement,
             prefill = JsonDocument.Parse(safePrefill).RootElement
-        });
-    }
-
-    public static string FilterSubmittedGuestData(JsonElement submittedData, string templateJson)
-    {
-        return FilterJsonElementByGuestVisibleFields(submittedData, templateJson);
+        }, JsonSerializerOptions.Web);
     }
 
     private static string FilterTemplateForGuest(string templateJson)
@@ -126,14 +127,14 @@ internal static class GuestFormBuilder
         return keys;
     }
 
-    private static bool IsStartFormField(JsonElement field)
+    internal static bool IsStartFormField(JsonElement field)
     {
         if (!field.TryGetProperty("scope", out var scope) || scope.ValueKind != JsonValueKind.String) return true;
         var value = scope.GetString();
         return string.IsNullOrWhiteSpace(value) || string.Equals(value, "StartForm", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsGuestVisibleField(JsonElement field)
+    internal static bool IsGuestVisibleField(JsonElement field)
     {
         if (field.TryGetProperty("visible", out var rootVisible) && IsJsonFalse(rootVisible)) return false;
 
@@ -155,7 +156,7 @@ internal static class GuestFormBuilder
                (value.ValueKind == JsonValueKind.String && string.Equals(value.GetString(), "true", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string? GetFieldKey(JsonElement field)
+    internal static string? GetFieldKey(JsonElement field)
     {
         foreach (var propertyName in new[] { "key", "name", "id" })
         {

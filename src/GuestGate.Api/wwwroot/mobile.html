@@ -90,228 +90,62 @@
   </main>
 
 <script src="/lib/guestgate-phone-input.js"></script>
+<script src="/lib/guestgate.js"></script>
 <script>
 (function(){
-  const qs = new URLSearchParams(location.search);
-  const et = qs.get('et');
+  // The page only draws the fields the API sends and shows the API's answers;
+  // field rules, validation and saving are done server-side.
+  const GG = window.GuestGate;
+  const et = new URLSearchParams(location.search).get('et');
   const form = document.getElementById('f');
   const fieldsHost = document.getElementById('fields');
   const msg = document.getElementById('msg');
   const submitBtn = document.getElementById('submitBtn');
   const copyBtn = document.getElementById('copyBtn');
   const cancelBtn = document.getElementById('cancelBtn');
-
-  if(!et){ setMsg('Invalid link: missing et', 'danger'); form.classList.add('d-none'); return; }
+  const theme = {
+    field: f => f.wide ? 'col-12' : 'col-12 col-md-6',
+    label: 'form-label',
+    input: 'form-control form-control-lg',
+    select: 'form-select form-select-lg',
+    textarea: 'form-control',
+    hint: 'form-text mobile-hint',
+    error: 'invalid-feedback d-block',
+    readonly: 'readonly',
+    invalid: 'is-invalid'
+  };
 
   function setMsg(text, tone){
     msg.textContent = text || '';
     msg.className = 'ms-md-2 ' + (tone === 'danger' ? 'text-danger' : tone === 'success' ? 'text-success' : 'text-primary');
   }
 
-  function colClassFor(field){
-    const dt = String(field.dataType || '').toLowerCase();
-    if(dt === 'textarea' || dt === 'multiline' || dt === 'notes') return 'col-12';
-    return 'col-12 col-md-6';
-  }
+  if(!et){ setMsg('Invalid link: missing et', 'danger'); form.classList.add('d-none'); return; }
+  const etParam = encodeURIComponent(et);
 
-  function fieldKey(field){ if(!field.__guestGateKey) field.__guestGateKey = field.key || field.name || ('field_' + Math.random().toString(36).slice(2)); return field.__guestGateKey; }
-  function fieldLabel(field){ return field.label || fieldKey(field); }
-  function isRequired(field){ return !!(field.guest && field.guest.required); }
-  function isEditable(field){ return !(field.guest && field.guest.editable === false); }
-  function isGuestVisible(field){
-    const g = field && field.guest;
-    if(!g) return true;
-    return !(g.hide === true || g.visible === false || String(g.visible).toLowerCase() === 'false');
-  }
-  function isHidden(field){ return !isGuestVisible(field); }
-  var LanguageOptions=[{value:'en',text:'English'},{value:'ar',text:'العربية'},{value:'fr',text:'Français'},{value:'es',text:'Español'},{value:'de',text:'Deutsch'},{value:'zh',text:'中文'},{value:'ja',text:'日本語'},{value:'ru',text:'Русский'},{value:'pt',text:'Português'},{value:'it',text:'Italiano'},{value:'ko',text:'한국어'},{value:'hi',text:'हिन्दी'},{value:'tr',text:'Türkçe'},{value:'fa',text:'فارسی'},{value:'nl',text:'Nederlands'}];
-  function isLanguageField(field){const k=String((field&&(field.key||field.name||field.label||''))||'').toLowerCase();const dt=String((field&&field.dataType)||'').toLowerCase();return['language','lang','اللغة'].some(s=>k.includes(s))||['language','lang','languagecode'].includes(dt);}
-  function isPhoneField(field){
-    if(window.GuestGatePhone) return window.GuestGatePhone.isPhoneField(field);
-    const text = [fieldKey(field), fieldLabel(field), field.dataType || ''].join(' ').toLowerCase();
-    return ['phone','tel','mobile'].includes(String(field.dataType || '').toLowerCase()) || ['mobile','phone','tel','جوال','موبايل','هاتف','تليفون','تلفون'].some(k => text.includes(k));
-  }
-
-  function cleanOptions(options){
-    if(!Array.isArray(options)) return [];
-    return options.map(o => {
-      if(typeof o === 'string') return { value: o, text: o };
-      if(o && typeof o === 'object') {
-        const value = o.value ?? o.key ?? o.id ?? o.text ?? '';
-        const text = o.label ?? o.text ?? value;
-        return { value, text };
-      }
-      return { value: '', text: '' };
-    });
-  }
-
-  function buildStandardInput(field){
-    const dtype = String(field.dataType || 'Text').toLowerCase();
-    let input;
-    if(dtype === 'enum'){
-      input = document.createElement('select');
-      input.className = 'form-select form-select-lg';
-      for(const o of cleanOptions(field.options)){
-        const opt = document.createElement('option');
-        opt.value = o.value ?? '';
-        opt.textContent = o.text ?? '';
-        input.appendChild(opt);
-      }
-    } else if(dtype === 'textarea' || dtype === 'multiline' || dtype === 'notes') {
-      input = document.createElement('textarea');
-      input.className = 'form-control';
-      input.rows = 4;
-    } else {
-      input = document.createElement('input');
-      input.className = 'form-control form-control-lg';
-      input.type = ({ text:'text', number:'number', date:'date', email:'email', phone:'tel', tel:'tel', mobile:'tel', idnumber:'text' }[dtype]) || 'text';
-      if(input.type === 'tel') input.inputMode = 'tel';
-      if(input.type === 'email') input.inputMode = 'email';
-    }
-
-    if(field.validation){
-      if(field.validation.minLength) input.minLength = field.validation.minLength;
-      if(field.validation.maxLength) input.maxLength = field.validation.maxLength;
-      if(field.validation.regex) input.pattern = field.validation.regex;
-    }
-
-    return input;
-  }
-
-  function setInputReadonly(input, editable){
-    if(editable) return;
-    if(input.tagName === 'SELECT') input.disabled = true;
-    else input.readOnly = true;
-    input.classList.add('readonly');
-  }
-
-  function valueForField(key, el){
-    if(window.GuestGatePhone && el.dataset.guestgatePhone === '1') return window.GuestGatePhone.getValue(el);
-    let v = (el.value ?? '').toString().trim();
-    if(el.type === 'date' && v === '') v = null;
-    return v;
-  }
-
-  function collectData(){
-    const data = {};
-    form.querySelectorAll('[data-field]').forEach(el => {
-      const key = el.dataset.field;
-      if(!key) return;
-      data[key] = valueForField(key, el);
-    });
-    return data;
-  }
-
-  function renderFields(template, prefill){
-    fieldsHost.innerHTML = '';
-
-    const fields = (template.fields || [])
-      .filter(f => !isHidden(f))
-      .filter(f => !f.scope || f.scope === 'StartForm')
-      .sort((a,b) => (a.order || 0) - (b.order || 0));
-
+  async function load(){
+    setMsg('Loading...', 'primary');
+    const r = await GG.api(`/api/mobile/form-config?et=${etParam}`);
+    if(!r.ok){ setMsg(r.error || 'Unable to load form configuration.', 'danger'); form.classList.add('d-none'); return; }
+    const fields = r.data.fields || [];
     if(!fields.length){
       fieldsHost.innerHTML = '<div class="col-12"><div class="alert alert-warning mb-0">No fields available for this form.</div></div>';
       submitBtn.disabled = true;
-      return;
+    } else {
+      GG.renderForm(fieldsHost, fields, theme);
     }
-
-    for(const field of fields){
-      const key = fieldKey(field);
-      const value = (prefill && prefill[key] !== undefined && prefill[key] !== null) ? prefill[key] : (field.defaultValue ?? '');
-      const col = document.createElement('div');
-      col.className = isPhoneField(field) ? 'col-12 col-sm-6' : colClassFor(field);
-
-      const label = document.createElement('label');
-      label.className = 'form-label';
-      label.textContent = fieldLabel(field) + (isRequired(field) ? ' *' : '');
-      col.appendChild(label);
-
-        if(isLanguageField(field)){
-          var langSelect = document.createElement('select');
-          langSelect.className = 'form-select form-select-lg';
-          var _empty = document.createElement('option');
-          _empty.value = '';
-          _empty.textContent = 'Select…';
-          langSelect.appendChild(_empty);
-          for(var i=0;i<LanguageOptions.length;i++){var _o=document.createElement('option');_o.value=LanguageOptions[i].value;_o.textContent=LanguageOptions[i].text;langSelect.appendChild(_o);}
-          langSelect.name = key;
-          langSelect.dataset.field = key;
-          if(isRequired(field)) langSelect.required = true;
-          setInputReadonly(langSelect, isEditable(field));
-          if(value !== undefined && value !== null) langSelect.value = String(value);
-          col.appendChild(langSelect);
-        } else if(isPhoneField(field)){
-          const phoneInput = window.GuestGatePhone
-            ? window.GuestGatePhone.createInput(field, value, {
-                key,
-                required: isRequired(field),
-                readOnly: !isEditable(field),
-                className: 'form-control form-control-lg',
-                placeholder: field.placeholder || 'Mobile number'
-              })
-            : buildStandardInput({ ...field, dataType: 'tel' });
-          phoneInput.name = key;
-          phoneInput.dataset.field = key;
-          if(isRequired(field)) phoneInput.required = true;
-          setInputReadonly(phoneInput, isEditable(field));
-          col.appendChild(phoneInput);
-          const hint = document.createElement('div');
-          hint.className = 'form-text mobile-hint';
-          hint.textContent = 'Select the country and enter the number; it will be saved in international format like +9665xxxxxxx.';
-          col.appendChild(hint);
-        } else {
-          const input = buildStandardInput(field);
-          input.name = key;
-          input.dataset.field = key;
-          if(isRequired(field)) input.required = true;
-          setInputReadonly(input, isEditable(field));
-          if(value !== undefined && value !== null) input.value = value;
-          col.appendChild(input);
-        }
-
-      fieldsHost.appendChild(col);
-    }
-  }
-
-  async function load(){
-    try{
-      setMsg('Loading...', 'primary');
-      const cfgRes = await fetch(`/api/mobile/form-config?et=${encodeURIComponent(et)}`, { cache: 'no-store' });
-      if(!cfgRes.ok){ setMsg('Unable to load form configuration.', 'danger'); return; }
-      const cfg = await cfgRes.json();
-      renderFields(cfg.template || {}, cfg.prefill || {});
-      setMsg('', 'primary');
-    } catch(e){
-      setMsg('Unable to load form configuration.', 'danger');
-    }
+    setMsg('', 'primary');
   }
 
   form.addEventListener('submit', async (e)=>{
     e.preventDefault();
-    if(window.GuestGatePhone && !(await window.GuestGatePhone.validateForm(form))){
-      setMsg('Please check the mobile number.', 'danger');
-      return;
-    }
     setMsg('Saving...', 'primary');
     submitBtn.disabled = true;
-    const data = collectData();
-
-    try{
-      const res = await fetch('/api/mobile/save', {
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ et, data })
-      });
-
-      if(res.ok){ setMsg('Thanks! Your details were saved.', 'success'); setTimeout(()=> window.close(), 1500); }
-      else if(res.status === 410){ setMsg('Session expired. Please rescan.', 'danger'); }
-      else { let err=''; try{err=(await res.json()).error||'';}catch{} setMsg('Error: '+(err||res.status), 'danger'); }
-    } catch {
-      setMsg('Network error while saving.', 'danger');
-    } finally {
-      submitBtn.disabled = false;
-    }
+    const r = await GG.api('/api/mobile/save', { json: { et, data: GG.collectForm(fieldsHost) } });
+    submitBtn.disabled = false;
+    GG.showFormErrors(fieldsHost, r.data && r.data.fieldErrors, theme);
+    if(r.ok){ setMsg(r.data.message, 'success'); setTimeout(()=> window.close(), 1500); }
+    else { setMsg(r.error, 'danger'); }
   });
 
   cancelBtn.addEventListener('click', async () => {
@@ -319,19 +153,15 @@
     cancelBtn.disabled = true;
     submitBtn.disabled = true;
     setMsg('Cancelling...', 'primary');
-    try{
-      const res = await fetch(`/api/mobile/session?et=${encodeURIComponent(et)}`, { method:'DELETE' });
-      if(res.ok){
-        form.classList.add('d-none');
-        setMsg('Session cancelled. You can close this page.', 'success');
-        setTimeout(()=> window.close(), 1500);
-      } else {
-        setMsg('Error cancelling: ' + res.status, 'danger');
-        cancelBtn.disabled = false;
-        submitBtn.disabled = false;
-      }
-    } catch {
-      setMsg('Network error while cancelling.', 'danger');
+    let r = await GG.api(`/api/mobile/session?et=${etParam}`, { method:'DELETE' });
+    // Some proxies block DELETE (405); retry through the POST alias.
+    if(!r.ok && r.status !== 0) r = await GG.api(`/api/mobile/session/cancel?et=${etParam}`, { method:'POST' });
+    if(r.ok){
+      form.classList.add('d-none');
+      setMsg('Session cancelled. You can close this page.', 'success');
+      setTimeout(()=> window.close(), 1500);
+    } else {
+      setMsg('Error cancelling: ' + r.error, 'danger');
       cancelBtn.disabled = false;
       submitBtn.disabled = false;
     }
@@ -339,7 +169,7 @@
 
   copyBtn.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(collectData(), null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(GG.collectForm(fieldsHost, true), null, 2));
       setMsg('Copied', 'success');
       setTimeout(() => setMsg('', 'primary'), 1200);
     } catch {

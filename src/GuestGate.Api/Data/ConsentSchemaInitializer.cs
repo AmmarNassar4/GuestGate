@@ -48,7 +48,11 @@ BEGIN
 END
 ");
 
+        // LOCK_TIMEOUT keeps a blocked CREATE INDEX from queueing a Sch-M lock behind
+        // a busy table and stalling every other query behind it; it fails fast instead
+        // and the startup retry loop tries again later.
         await db.Database.ExecuteSqlRawAsync(@"
+SET LOCK_TIMEOUT 3000;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_ConsentRequests_Status_CreatedAt' AND [object_id] = OBJECT_ID(N'[dbo].[ConsentRequests]'))
 BEGIN
     CREATE INDEX [IX_ConsentRequests_Status_CreatedAt]

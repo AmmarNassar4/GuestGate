@@ -17,15 +17,15 @@ internal static class GuestFlowEndpoints
         app.MapGet("/api/mobile/form-config", async Task<IResult> (Guid et, AppDb db, IHubContext<GuestHub> hub) =>
         {
             var s = await db.KioskSessions.FirstOrDefaultAsync(x => x.EditToken == et && x.Status == SessionStatus.Active);
-            if (s is null) return Results.NotFound(new { error = "Session not found" });
-            if (await ExpireIfNeededAsync(s, db, hub)) return Results.StatusCode(StatusCodes.Status410Gone);
+            if (s is null) return Results.NotFound(new { error = "This link is no longer valid. Please scan the QR code again." });
+            if (await ExpireIfNeededAsync(s, db, hub)) return SessionExpired();
 
             var tplId = s.TemplateId ?? "T1";
             var t = await db.Templates.AsNoTracking().FirstOrDefaultAsync(x => x.Id == tplId);
             if (t is null) return Results.NotFound(new { error = $"Template '{tplId}' not found" });
 
             var prefill = string.IsNullOrWhiteSpace(s.PrefillJson) ? "{}" : s.PrefillJson;
-            return Results.Content(GuestFormBuilder.BuildGuestFormConfigJson(tplId, t.DataJson, prefill), "application/json");
+            return Results.Content(GuestFormBuilder.BuildGuestFormConfigJson(tplId, t.DataJson, prefill, s.Id, s.ExpiresAt), "application/json");
         });
 
         app.MapGet("/tablet/{kid:int}/form-config", async Task<IResult> (int kid, AppDb db, IHubContext<GuestHub> hub) =>
@@ -38,20 +38,22 @@ internal static class GuestFlowEndpoints
                 .FirstOrDefaultAsync();
 
             if (s is null) return Results.NotFound(new { error = "Active session not found" });
-            if (await ExpireIfNeededAsync(s, db, hub)) return Results.StatusCode(StatusCodes.Status410Gone);
+            if (await ExpireIfNeededAsync(s, db, hub)) return SessionExpired();
 
             var tplId = s.TemplateId ?? "T1";
             var t = await db.Templates.AsNoTracking().FirstOrDefaultAsync(x => x.Id == tplId);
             if (t is null) return Results.NotFound(new { error = $"Template '{tplId}' not found" });
 
             var prefill = string.IsNullOrWhiteSpace(s.PrefillJson) ? "{}" : s.PrefillJson;
-            return Results.Content(GuestFormBuilder.BuildGuestFormConfigJson(tplId, t.DataJson, prefill), "application/json");
+            return Results.Content(GuestFormBuilder.BuildGuestFormConfigJson(tplId, t.DataJson, prefill, s.Id, s.ExpiresAt), "application/json");
         });
 
         // Guest-side cancel: hard-deletes the session identified by its edit token,
         // together with any guest data already linked to it, then tells the kiosk.
         // Idempotent: repeating the call (or racing another cancel) returns 204 too.
-        api.MapDelete("/mobile/session", async Task<IResult> (Guid et, AppDb db, IHubContext<GuestHub> hub, CancellationToken ct) =>
+        // Exposed as DELETE and as POST /cancel because some reverse proxies block
+        // the DELETE method (they answer 405 before the request reaches the API).
+        static async Task<IResult> CancelSessionByTokenAsync(Guid et, AppDb db, IHubContext<GuestHub> hub, CancellationToken ct)
         {
             if (et == Guid.Empty) return Results.BadRequest(new { error = "et is required" });
 
@@ -76,7 +78,10 @@ internal static class GuestFlowEndpoints
 
             await NotifySessionEndedAsync(hub, s.Kid, s.Id, "cancelled");
             return Results.NoContent();
-        });
+        }
+
+        api.MapDelete("/mobile/session", CancelSessionByTokenAsync);
+        api.MapPost("/mobile/session/cancel", CancelSessionByTokenAsync);
 
         api.MapGet("/sessions/{id:int}/result", async Task<IResult> (int id, AppDb db) =>
         {
@@ -137,22 +142,27 @@ internal static class GuestFlowEndpoints
             var now = DateTime.UtcNow;
             var s = await db.KioskSessions.FirstOrDefaultAsync(x => x.EditToken == body.et);
             if (s is null) return Results.NotFound(new { error = "Session not found" });
-            if (s.Status != SessionStatus.Active) return Results.Conflict(new { error = "Session not active" });
+            if (s.Status != SessionStatus.Active) return Results.Conflict(new { error = "This session is no longer active." });
             if (s.ExpiresAt <= now)
             {
                 s.Status = SessionStatus.Expired;
                 s.UpdatedAt = now;
                 await db.SaveChangesAsync();
                 await NotifySessionEndedAsync(hub, s.Kid, s.Id, "expired");
-                return Results.StatusCode(410);
+                return SessionExpired();
             }
 
             var saveTplId = s.TemplateId ?? "T1";
             var saveTemplate = await db.Templates.AsNoTracking().FirstOrDefaultAsync(x => x.Id == saveTplId);
             if (saveTemplate is null) return Results.NotFound(new { error = $"Template '{saveTplId}' not found" });
 
-            var guestDataJson = GuestFormBuilder.FilterSubmittedGuestData(body.data, saveTemplate.DataJson);
-            var guest = new Guest { DataJson = guestDataJson };
+            var validation = GuestFormSchema.Validate(saveTemplate.DataJson, s.PrefillJson ?? "{}", body.data);
+            if (!validation.IsValid)
+            {
+                return Results.BadRequest(new { error = "Please correct the highlighted fields.", fieldErrors = validation.Errors });
+            }
+
+            var guest = new Guest { DataJson = JsonSerializer.Serialize(validation.Data) };
             db.Guests.Add(guest);
 
             s.Guest = guest;
@@ -167,16 +177,20 @@ internal static class GuestFlowEndpoints
                 guest = JsonSerializer.Deserialize<object>(guest.DataJson) ?? new { }
             });
 
-            return Results.Ok(new { ok = true, guestId = guest.Id, sessionId = s.Id, kid = s.Kid });
+            return Results.Ok(new { ok = true, guestId = guest.Id, sessionId = s.Id, kid = s.Kid, message = "Thanks! Your details were saved." });
         })
         .Accepts<MobileSaveDto>("application/json")
         .Produces(StatusCodes.Status200OK)
+        .Produces(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound)
         .Produces(StatusCodes.Status409Conflict)
         .Produces(StatusCodes.Status410Gone);
 
         return app;
     }
+
+    private static IResult SessionExpired() =>
+        Results.Json(new { error = "Session expired. Please rescan." }, statusCode: StatusCodes.Status410Gone);
 
     private static async Task<bool> ExpireIfNeededAsync(KioskSession session, AppDb db, IHubContext<GuestHub> hub)
     {

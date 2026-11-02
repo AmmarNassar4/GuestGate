@@ -27,6 +27,13 @@ internal static class ConsentRequestMaintenance
         return request.CreatedAt.Add(activeLifetime);
     }
 
+    // Remaining lifetime as computed on the server clock, so kiosks with a drifting
+    // clock still drop the request at the right moment.
+    public static long GetExpiresInMs(ConsentRequest request, DateTime nowUtc, TimeSpan activeLifetime)
+    {
+        return Math.Max(0, (long)(GetExpiresAtUtc(request, activeLifetime) - nowUtc).TotalMilliseconds);
+    }
+
     // Single atomic UPDATE ... OUTPUT: takes only row-level X locks, so concurrent
     // callers (kiosk polls, /consents endpoints, ConsentExpiryWorker) cannot deadlock
     // the way the old Serializable read-then-update transaction did.

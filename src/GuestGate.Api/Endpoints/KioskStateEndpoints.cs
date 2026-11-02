@@ -58,13 +58,18 @@ internal static class KioskStateEndpoints
 
             await ConsentRequestMaintenance.NotifyCancelledAsync(hub, cancelledConsents, ct);
 
+            // `mode` tells the kiosk which screen to show; `nextPollMs` is capped to the
+            // remaining lifetime so the kiosk re-asks right when the work expires and
+            // needs no expiry timers of its own.
             if (consent is not null)
             {
+                var consentExpiresInMs = ConsentRequestMaintenance.GetExpiresInMs(consent, now, activeLifetime);
                 return Results.Ok(new
                 {
+                    mode = "consent",
                     hasWork = true,
-                    nextPollMs = consentPollMs,
-                    consent = ToConsentDto(consent, activeLifetime),
+                    nextPollMs = NextPoll(consentPollMs, consentExpiresInMs),
+                    consent = ToConsentDto(consent, now, activeLifetime),
                     session = (object?)null
                 });
             }
@@ -87,6 +92,7 @@ internal static class KioskStateEndpoints
             {
                 return Results.Ok(new
                 {
+                    mode = "idle",
                     hasWork = false,
                     nextPollMs = idlePollMs,
                     consent = (object?)null,
@@ -105,6 +111,7 @@ internal static class KioskStateEndpoints
 
                 return Results.Ok(new
                 {
+                    mode = "idle",
                     hasWork = false,
                     nextPollMs = idlePollMs,
                     consent = (object?)null,
@@ -113,10 +120,12 @@ internal static class KioskStateEndpoints
             }
 
             var scanUrl = BuildScanUrl(options.MobileBaseUrl, session.EditToken, session.Kid);
+            var sessionExpiresInMs = Math.Max(0, (long)(session.ExpiresAt - now).TotalMilliseconds);
             return Results.Ok(new
             {
+                mode = "session",
                 hasWork = true,
-                nextPollMs = activePollMs,
+                nextPollMs = NextPoll(activePollMs, sessionExpiresInMs),
                 consent = (object?)null,
                 session = new
                 {
@@ -125,6 +134,7 @@ internal static class KioskStateEndpoints
                     et = session.EditToken,
                     scanUrl,
                     expiresAt = session.ExpiresAt,
+                    expiresInMs = sessionExpiresInMs,
                     templateId = session.TemplateId
                 }
             });
@@ -133,7 +143,9 @@ internal static class KioskStateEndpoints
         return app;
     }
 
-    private static object ToConsentDto(ConsentRequest request, TimeSpan activeLifetime)
+    private static long NextPoll(int pollMs, long expiresInMs) => Math.Max(250, Math.Min(pollMs, expiresInMs + 250));
+
+    private static object ToConsentDto(ConsentRequest request, DateTime nowUtc, TimeSpan activeLifetime)
     {
         return new
         {
@@ -149,7 +161,9 @@ internal static class KioskStateEndpoints
             accepted = request.Accepted,
             signedAt = request.SignedAt,
             expiresAt = ConsentRequestMaintenance.GetExpiresAtUtc(request, activeLifetime),
-            pdfPath = request.PdfPath
+            expiresInMs = ConsentRequestMaintenance.GetExpiresInMs(request, nowUtc, activeLifetime),
+            pdfPath = request.PdfPath,
+            views = ConsentTexts.BuildViews(request)
         };
     }
 
