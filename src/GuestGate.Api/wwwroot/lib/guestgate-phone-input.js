@@ -422,5 +422,114 @@
     return (inst.last && inst.last.e164) || inst.input.value;
   }
 
-  window.GuestGatePhone = { createInput, getValue, getDisplayValue };
+  // ---- Country picker -------------------------------------------------------
+  // Same searchable list as the phone field (/api/phone/countries); the value is the
+  // ISO 3166 alpha-2 code ("SA") kept in a hidden input, so collectForm reads it as is.
+  // field = a server FormFieldView ({ key, readOnly, placeholder, value }).
+  function createCountry(field, options) {
+    injectCss();
+    attachDocumentClick();
+
+    const opts = options || {};
+    const root = el('div', 'gg-phone-field gg-country-field');
+    root.dataset.guestgateCountry = '1';
+
+    const hidden = el('input');
+    hidden.type = 'hidden';
+    hidden.name = field.key;
+    hidden.dataset.field = field.key;
+    hidden.value = field.value || '';
+
+    const wrapper = el('div', 'gg-phone-wrapper' + (opts.className ? ' ' + opts.className : ''));
+    const trigger = el('button', 'gg-phone-trigger');
+    trigger.type = 'button';
+    trigger.style.flex = '1 1 auto';
+    trigger.style.borderRight = '0';
+    const flagEl = el('span', 'gg-phone-flag');
+    const nameEl = el('span', 'gg-phone-dial');
+    nameEl.style.fontWeight = '500';
+    const chev = el('span', 'gg-phone-chevron', '▾');
+    trigger.append(flagEl, nameEl, chev);
+    wrapper.appendChild(trigger);
+    root.append(wrapper, hidden);
+
+    const dropdown = el('div', 'gg-phone-dropdown');
+    const searchRow = el('div', 'gg-phone-search-row');
+    const searchInput = el('input', 'gg-phone-search');
+    searchInput.type = 'text';
+    searchInput.placeholder = 'ابحث عن دولة... / Search country';
+    searchRow.append(el('span', 'gg-phone-search-icon', '⌕'), searchInput);
+    const listEl = el('div', 'gg-phone-list');
+    dropdown.append(searchRow, listEl);
+    root.appendChild(dropdown);
+
+    const placeholder = field.placeholder || 'اختر الدولة / Choose a country';
+    const readOnly = !!field.readOnly;
+
+    function show(country) {
+      hidden.value = country ? country.code : '';
+      flagEl.textContent = country ? country.flag : '🌐';
+      nameEl.textContent = country ? `${country.name} - ${country.nameEn} (${country.code})` : placeholder;
+      hidden.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    async function render(filter) {
+      const catalog = await loadCatalog();
+      const f = String(filter || '').trim().toLowerCase();
+      listEl.textContent = '';
+      const filtered = catalog.countries.filter(c => !f || c.search.includes(f));
+      if (!filtered.length) {
+        listEl.appendChild(el('div', 'gg-phone-empty', 'No results found'));
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const c of filtered) {
+        const row = el('button', 'gg-phone-country' + (c.code === hidden.value ? ' is-active' : ''));
+        row.type = 'button';
+        row.appendChild(el('span', 'gg-phone-country-flag', c.flag));
+        row.appendChild(el('span', 'gg-phone-country-name', `${c.name} - ${c.nameEn}`));
+        row.appendChild(el('span', 'gg-phone-country-dial', c.code));
+        row.addEventListener('click', () => {
+          show(c);
+          root.classList.remove('is-open');
+        });
+        frag.appendChild(row);
+      }
+      listEl.appendChild(frag);
+    }
+
+    const inst = { root, readOnly };
+    instances.set(root, inst);
+    roots.add(root);
+
+    trigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (readOnly) return;
+      if (root.classList.contains('is-open')) { root.classList.remove('is-open'); return; }
+      for (const other of roots) { if (other !== root) other.classList.remove('is-open'); }
+      root.classList.add('is-open');
+      searchInput.value = '';
+      render('');
+      setTimeout(() => searchInput.focus(), 40);
+    });
+    dropdown.addEventListener('click', event => event.stopPropagation());
+    searchInput.addEventListener('input', () => render(searchInput.value));
+
+    if (readOnly) {
+      trigger.disabled = true;
+      root.classList.add('readonly');
+    }
+
+    // the label of the initial code, once the list has loaded (read it before the first draw clears it)
+    const initialCode = String(field.value || '').toUpperCase();
+    show(null);
+    if (initialCode) {
+      hidden.value = initialCode;
+      loadCatalog().then(catalog => show(catalog.countries.find(c => c.code === initialCode) || null));
+    }
+    return root;
+  }
+
+  window.GuestGatePhone = { createInput, getValue, getDisplayValue, createCountry };
 })();

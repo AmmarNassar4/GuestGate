@@ -71,7 +71,12 @@ internal static class GuestFormSchema
             PhoneKeywords.Any(k => (Key + " " + Label).Contains(k, StringComparison.OrdinalIgnoreCase)) ||
             ShortPhoneWord.IsMatch(Key + " " + Label);
 
+        // A searchable country picker (same list as the phone field) that stores
+        // the ISO 3166 alpha-2 code, e.g. "SA".
+        public bool IsCountry => DataType is "country" or "countrycode" or "iso2";
+
         public string Input =>
+            IsCountry ? "country" :
             IsLanguage ? "select" :
             IsPhone ? "phone" :
             DataType switch
@@ -123,6 +128,7 @@ internal static class GuestFormSchema
             }
 
             var text = (ScalarText(raw) ?? string.Empty).Trim();
+            if (field.Input == "country") text = text.ToUpperInvariant();
             if (field.Input == "date" && text.Length == 0)
             {
                 data[field.Key] = null;
@@ -156,6 +162,8 @@ internal static class GuestFormSchema
                 return "Please enter a valid email address.";
             case "select" when field.Options.All(o => !string.Equals(o.Value, text, StringComparison.Ordinal)):
                 return "Please choose one of the listed options.";
+            case "country" when PhoneNumbers.FindCountry(text) is null:
+                return "Please choose a country from the list.";
         }
 
         // Textareas never enforced the template regex (browsers ignore `pattern` there).
@@ -219,6 +227,12 @@ internal static class GuestFormSchema
         {
             phone = PhoneNumbers.Parse(ScalarText(initial), null);
             value = phone.E164;
+        }
+        else if (input == "country")
+        {
+            // only a code the list knows is shown as picked
+            var code = (ScalarText(initial) ?? string.Empty).Trim().ToUpperInvariant();
+            value = PhoneNumbers.FindCountry(code) is null ? string.Empty : code;
         }
         else
         {

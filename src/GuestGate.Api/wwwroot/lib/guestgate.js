@@ -49,6 +49,9 @@
       let input;
       if (f.input === 'phone' && window.GuestGatePhone) {
         input = window.GuestGatePhone.createInput(f, { className: theme.input });
+      } else if (f.input === 'country' && window.GuestGatePhone && window.GuestGatePhone.createCountry) {
+        // searchable country list; the hidden input inside carries data-field = ISO-2 code
+        input = window.GuestGatePhone.createCountry(f, { className: theme.input });
       } else if (f.input === 'select') {
         input = el('select', theme.select);
         for (const o of f.options || []) {
@@ -65,7 +68,7 @@
         if (f.input === 'email') input.inputMode = 'email';
       }
 
-      if (!input.dataset.guestgatePhone) {
+      if (!input.dataset.guestgatePhone && !input.dataset.guestgateCountry) {
         input.name = f.key;
         input.dataset.field = f.key;
         if (f.placeholder) input.placeholder = f.placeholder;
