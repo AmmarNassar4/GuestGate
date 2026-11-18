@@ -35,8 +35,18 @@
         .btn { padding:10px 16px; border-radius:10px; border:1px solid var(--stroke); background:var(--accent); color:var(--ink); }
         .danger { border-color:#6b2b2b; background:#3a1818; }
         .primary { background:#1f7a4c; border-color:#37a66c; }
-        .qrBadge { position:fixed; top:14px; right:14px; background:var(--panel); border:1px solid var(--stroke); border-radius:12px; padding:10px; width:200px; z-index:100; box-shadow:0 8px 24px rgba(0,0,0,.25); }
-        .qrBox { width:180px; height:180px; background:var(--badge); border-radius:8px; margin:0 auto; }
+        .cardHead { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+        .cardHead h2 { margin:0; }
+        /* "Fill on your phone" panel: sits in the page flow (nothing covers it) and
+           the QR has its own white frame so phones get the quiet zone they need. */
+        .phoneFill { display:flex; gap:24px; align-items:center; margin:18px 0 22px; padding:20px 22px; border-radius:16px; border:2px solid #3b6fd1; background:linear-gradient(135deg,#16305c,#1a2140); }
+        .phoneFillText { flex:1; min-width:0; }
+        .phoneFillText .note { margin:0; font-size:24px; font-weight:700; line-height:1.45; }
+        .phoneFillText .note + .note { margin-top:16px; padding-top:16px; border-top:1px solid rgba(255,255,255,.15); }
+        .phoneFillText .sub { display:block; margin-top:6px; font-size:17px; font-weight:400; color:var(--muted); }
+        .qrFrame { flex:none; background:#fff; padding:22px; border-radius:14px; box-shadow:0 8px 24px rgba(0,0,0,.3); }
+        .qrBox { width:220px; height:220px; }
+        .qrBox img, .qrBox canvas { display:block; }
         .guestName { font-size:22px; color:var(--muted); }
         .consentTop { display:flex; gap:18px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
         .languagePicker { display:flex; align-items:center; gap:8px; min-width:220px; }
@@ -48,7 +58,20 @@
         .message.isError { color:var(--danger); }
         #done { position:fixed; top:20px; left:50%; transform:translateX(-50%); background:#1f7a4c; color:#fff; padding:10px 14px; border-radius:999px; display:none; box-shadow:0 8px 24px rgba(0,0,0,.35); }
         .phoneHint { display:block; color:var(--muted); font-size:12px; margin:-.15rem 0 .35rem; }
-        @media(max-width:900px){ .qrBadge{ width:150px; } .qrBox{ width:130px; height:130px; } }
+        /* QR + note on every screen size: side by side on tablets/desktops, stacked
+           (note first, QR centred under it) on narrow screens, bigger on large ones.
+           renderQr() reads .qrBox's width, so the QR is redrawn to match on resize. */
+        @media(min-width:1400px) and (min-height:900px){ .card{ max-width:980px; } .qrBox{ width:260px; height:260px; } .phoneFillText .note{ font-size:27px; } .phoneFillText .sub{ font-size:19px; } }
+        @media(max-width:700px){ .phoneFill{ flex-direction:column; text-align:center; gap:18px; } .phoneFillText .note{ font-size:21px; } .qrBox{ width:200px; height:200px; } }
+        @media(max-width:460px){
+            #session, #consentApproval { padding:12px 12px 80px; }
+            .card { padding:16px 14px; }
+            .phoneFill { padding:16px 12px; margin:14px 0 18px; }
+            .phoneFillText .note { font-size:19px; }
+            .phoneFillText .sub { font-size:15px; }
+            .qrFrame { padding:16px; }
+            .qrBox { width:170px; height:170px; }
+        }
     </style>
 </head>
 <body>
@@ -65,14 +88,20 @@
     </section>
 
     <section id="session" aria-label="Active session">
-        <div class="qrBadge">
-            <div id="qr" class="qrBox"></div>
-            <small>Scan to fill on your phone</small>
-            <div class="rowActions" style="margin-top:8px"><button id="cancelBtn" class="btn danger" title="Cancel this session">Cancel</button></div>
-        </div>
         <div class="card">
-            <h2>Guest Form</h2>
-            <p class="muted">You can fill here on the tablet, or scan the QR in the corner to fill on your phone.</p>
+            <div class="cardHead">
+                <h2>Guest Form</h2>
+                <button id="cancelBtn" class="btn danger" type="button" title="Cancel this session">Cancel</button>
+            </div>
+            <div class="phoneFill">
+                <div class="phoneFillText">
+                    <p class="note" lang="ar" dir="rtl">📱 يمكنك تعبئة البيانات من جوالك لسهولة الإدخال
+                        <span class="sub">امسح رمز QR بكاميرا الجوال وأكمل النموذج على هاتفك، أو عبّئه هنا على الجهاز.</span></p>
+                    <p class="note" lang="en" dir="ltr">📱 You can fill in your details from your phone for easier entry
+                        <span class="sub">Scan the QR code with your phone camera and complete the form there, or fill it in here on the tablet.</span></p>
+                </div>
+                <div class="qrFrame"><div id="qr" class="qrBox" aria-label="QR code to fill the form on your phone"></div></div>
+            </div>
             <form id="inlineForm">
                 <div id="inlineFields"></div>
                 <div class="rowActions"><button class="btn" type="submit" id="inlineSubmit">Submit</button></div>
@@ -205,7 +234,8 @@
         function renderQr(scanUrl) {
             qrDiv.innerHTML = '';
             if (!window.QRCode) { setTimeout(() => renderQr(scanUrl), 100); return; }
-            const size = Math.max(130, Math.floor(qrDiv.getBoundingClientRect().width || 180));
+            // The session screen may still be hidden here, so read the CSS width rather than the layout box.
+            const size = Math.max(140, Math.floor(parseFloat(getComputedStyle(qrDiv).width) || qrDiv.getBoundingClientRect().width || 220));
             new QRCode(qrDiv, { text: String(scanUrl || ''), width: size, height: size, correctLevel: QRCode.CorrectLevel.M });
         }
         window.addEventListener('resize', () => { if (state && state.mode === 'session') renderQr(state.session.scanUrl); });
