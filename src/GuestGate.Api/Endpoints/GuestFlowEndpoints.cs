@@ -76,7 +76,7 @@ internal static class GuestFlowEndpoints
                     .ExecuteDeleteAsync(ct);
             }
 
-            await NotifySessionEndedAsync(hub, s.Kid, s.Id, "cancelled");
+            await KioskSessionMaintenance.NotifySessionEndedAsync(hub, s.Kid, s.Id, "cancelled");
             return Results.NoContent();
         }
 
@@ -148,7 +148,7 @@ internal static class GuestFlowEndpoints
                 s.Status = SessionStatus.Expired;
                 s.UpdatedAt = now;
                 await db.SaveChangesAsync();
-                await NotifySessionEndedAsync(hub, s.Kid, s.Id, "expired");
+                await KioskSessionMaintenance.NotifySessionEndedAsync(hub, s.Kid, s.Id, "expired");
                 return SessionExpired();
             }
 
@@ -205,12 +205,7 @@ internal static class GuestFlowEndpoints
                 .SetProperty(x => x.Status, SessionStatus.Expired)
                 .SetProperty(x => x.UpdatedAt, now));
 
-        if (expired > 0) await NotifySessionEndedAsync(hub, session.Kid, session.Id, "expired");
+        if (expired > 0) await KioskSessionMaintenance.NotifySessionEndedAsync(hub, session.Kid, session.Id, "expired");
         return true;
-    }
-
-    private static Task NotifySessionEndedAsync(IHubContext<GuestHub> hub, int kid, int sessionId, string reason)
-    {
-        return hub.Clients.Group(GuestHub.KioskGroup(kid)).SendAsync("sessionEnded", new { kid, sessionId, reason });
     }
 }

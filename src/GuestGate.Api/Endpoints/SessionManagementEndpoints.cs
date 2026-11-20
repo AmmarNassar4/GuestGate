@@ -63,7 +63,7 @@ internal static class SessionManagementEndpoints
             db.KioskSessions.Add(active);
             await db.SaveChangesAsync(ct);
 
-            var scanUrl = BuildScanUrl(opt.Value.MobileBaseUrl, active.EditToken, kioskId);
+            var scanUrl = KioskSessionMaintenance.BuildScanUrl(opt.Value.MobileBaseUrl, active.EditToken, kioskId);
             await NotifySessionStartedAsync(hub, active, kioskId, scanUrl);
             return Results.Ok(new { sessionId = active.Id, kid = kioskId, et = active.EditToken, scanUrl, expiresAt = active.ExpiresAt });
         });
@@ -84,11 +84,11 @@ internal static class SessionManagementEndpoints
                 s.Status = SessionStatus.Expired;
                 s.UpdatedAt = now;
                 await db.SaveChangesAsync();
-                await NotifySessionEndedAsync(hub, kid, s.Id, "expired");
+                await KioskSessionMaintenance.NotifySessionEndedAsync(hub, kid, s.Id, "expired");
                 return Results.NoContent();
             }
 
-            var scanUrl = BuildScanUrl(opt.Value.MobileBaseUrl, s.EditToken, s.Kid);
+            var scanUrl = KioskSessionMaintenance.BuildScanUrl(opt.Value.MobileBaseUrl, s.EditToken, s.Kid);
             return Results.Ok(new { sessionId = s.Id, kid = s.Kid, et = s.EditToken, scanUrl, expiresAt = s.ExpiresAt });
         });
 
@@ -150,16 +150,10 @@ internal static class SessionManagementEndpoints
 
         foreach (var id in sessionIds)
         {
-            await NotifySessionEndedAsync(hub, kid, id, "cancelled");
+            await KioskSessionMaintenance.NotifySessionEndedAsync(hub, kid, id, "cancelled");
         }
 
         return sessions.Count;
-    }
-
-    private static string BuildScanUrl(string mobileBaseUrl, Guid editToken, int kid)
-    {
-        var separator = mobileBaseUrl.Contains('?') ? "&" : "?";
-        return $"{mobileBaseUrl}{separator}et={editToken}&kid={kid}";
     }
 
     private static Task NotifySessionStartedAsync(IHubContext<GuestHub> hub, KioskSession session, int kid, string scanUrl)
@@ -173,10 +167,5 @@ internal static class SessionManagementEndpoints
             expiresAt = session.ExpiresAt,
             templateId = session.TemplateId
         });
-    }
-
-    private static Task NotifySessionEndedAsync(IHubContext<GuestHub> hub, int kid, int sessionId, string reason)
-    {
-        return hub.Clients.Group(GuestHub.KioskGroup(kid)).SendAsync("sessionEnded", new { kid, sessionId, reason });
     }
 }

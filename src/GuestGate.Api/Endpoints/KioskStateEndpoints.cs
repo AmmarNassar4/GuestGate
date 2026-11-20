@@ -69,7 +69,7 @@ internal static class KioskStateEndpoints
                     mode = "consent",
                     hasWork = true,
                     nextPollMs = NextPoll(consentPollMs, consentExpiresInMs),
-                    consent = ToConsentDto(consent, now, activeLifetime),
+                    consent = ConsentsEndpoints.ToConsentDto(consent, now, activeLifetime),
                     session = (object?)null
                 });
             }
@@ -107,7 +107,7 @@ internal static class KioskStateEndpoints
                        SET Status = {(byte)SessionStatus.Expired}, UpdatedAt = SYSUTCDATETIME()
                      WHERE Id = {session.Id} AND Status = {(byte)SessionStatus.Active};", ct);
 
-                await NotifySessionEndedAsync(hub, session.Kid, session.Id, "expired", ct);
+                await KioskSessionMaintenance.NotifySessionEndedAsync(hub, session.Kid, session.Id, "expired", ct);
 
                 return Results.Ok(new
                 {
@@ -119,7 +119,7 @@ internal static class KioskStateEndpoints
                 });
             }
 
-            var scanUrl = BuildScanUrl(options.MobileBaseUrl, session.EditToken, session.Kid);
+            var scanUrl = KioskSessionMaintenance.BuildScanUrl(options.MobileBaseUrl, session.EditToken, session.Kid);
             var sessionExpiresInMs = Math.Max(0, (long)(session.ExpiresAt - now).TotalMilliseconds);
             return Results.Ok(new
             {
@@ -144,37 +144,4 @@ internal static class KioskStateEndpoints
     }
 
     private static long NextPoll(int pollMs, long expiresInMs) => Math.Max(250, Math.Min(pollMs, expiresInMs + 250));
-
-    private static object ToConsentDto(ConsentRequest request, DateTime nowUtc, TimeSpan activeLifetime)
-    {
-        return new
-        {
-            id = request.Id,
-            kid = request.Kid,
-            guestName = request.GuestName,
-            identityNumber = request.IdentityNumber,
-            checkInTime = request.CheckInTime,
-            language = request.Language,
-            termsEn = request.TermsEn,
-            termsAr = request.TermsAr,
-            status = request.Status.ToString(),
-            accepted = request.Accepted,
-            signedAt = request.SignedAt,
-            expiresAt = ConsentRequestMaintenance.GetExpiresAtUtc(request, activeLifetime),
-            expiresInMs = ConsentRequestMaintenance.GetExpiresInMs(request, nowUtc, activeLifetime),
-            pdfPath = request.PdfPath,
-            views = ConsentTexts.BuildViews(request)
-        };
-    }
-
-    private static string BuildScanUrl(string mobileBaseUrl, Guid editToken, int kid)
-    {
-        var separator = mobileBaseUrl.Contains('?') ? "&" : "?";
-        return $"{mobileBaseUrl}{separator}et={editToken}&kid={kid}";
-    }
-
-    private static Task NotifySessionEndedAsync(IHubContext<GuestHub> hub, int kid, int sessionId, string reason, CancellationToken cancellationToken)
-    {
-        return hub.Clients.Group(GuestHub.KioskGroup(kid)).SendAsync("sessionEnded", new { kid, sessionId, reason }, cancellationToken);
-    }
 }

@@ -52,12 +52,7 @@ namespace GuestGate.Api.Services
 
                             foreach (var session in expiredSessions)
                             {
-                                await _hub.Clients.Group(GuestHub.KioskGroup(session.Kid)).SendAsync("sessionEnded", new
-                                {
-                                    kid = session.Kid,
-                                    sessionId = session.Id,
-                                    reason = "expired"
-                                }, stoppingToken);
+                                await KioskSessionMaintenance.NotifySessionEndedAsync(_hub, session.Kid, session.Id, "expired", stoppingToken);
                             }
                         }
 

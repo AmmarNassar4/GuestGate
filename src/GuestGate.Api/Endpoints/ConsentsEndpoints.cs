@@ -67,14 +67,14 @@ internal static partial class ConsentsEndpoints
             await db.SaveChangesAsync(ct);
 
             await ConsentRequestMaintenance.NotifyConsentChangedAsync(hub, request.Kid, request.Id, ConsentStatus.Waiting, cancellationToken: ct);
-            return Results.Ok(ToConsentDto(request, activeLifetime));
+            return Results.Ok(ToConsentDto(request, DateTime.UtcNow, activeLifetime));
         });
 
         api.MapGet("/consents/{id:int}", async Task<IResult> (int id, AppDb db, IOptions<ConsentRequestOptions> consentOptions) =>
         {
             var request = await db.ConsentRequests.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id);
             if (request is null) return Results.NotFound(new { error = "Consent request not found" });
-            return Results.Ok(ToConsentDto(request, consentOptions.Value.ActiveLifetime));
+            return Results.Ok(ToConsentDto(request, DateTime.UtcNow, consentOptions.Value.ActiveLifetime));
         });
 
         api.MapGet("/consents/{id:int}/signature", async Task<IResult> (int id, AppDb db) =>
@@ -138,7 +138,7 @@ internal static partial class ConsentsEndpoints
 
             if (request is null) return Results.NoContent();
 
-            return Results.Ok(ToConsentDto(request, activeLifetime));
+            return Results.Ok(ToConsentDto(request, DateTime.UtcNow, activeLifetime));
         });
 
         // Consent PDF download: generated on the fly from the database row, so no
@@ -223,7 +223,9 @@ internal static partial class ConsentsEndpoints
         return app;
     }
 
-    private static object ToConsentDto(ConsentRequest request, TimeSpan activeLifetime)
+    // The one consent shape for every endpoint (/api/consents/* and /api/kiosk/state).
+    // kid stays a string: GuestGateConsentClient in the PMS apps binds it to a string.
+    internal static object ToConsentDto(ConsentRequest request, DateTime nowUtc, TimeSpan activeLifetime)
     {
         return new
         {
@@ -239,7 +241,7 @@ internal static partial class ConsentsEndpoints
             accepted = request.Accepted,
             signedAt = request.SignedAt,
             expiresAt = ConsentRequestMaintenance.GetExpiresAtUtc(request, activeLifetime),
-            expiresInMs = ConsentRequestMaintenance.GetExpiresInMs(request, DateTime.UtcNow, activeLifetime),
+            expiresInMs = ConsentRequestMaintenance.GetExpiresInMs(request, nowUtc, activeLifetime),
             pdfPath = request.PdfPath,
             views = ConsentTexts.BuildViews(request)
         };
@@ -271,11 +273,6 @@ internal static partial class ConsentsEndpoints
         }
 
         return Results.Ok(new { ok = true, cancelledCount = requests.Count });
-    }
-
-    private static Task NotifySessionEndedAsync(IHubContext<GuestHub> hub, int kid, int sessionId, string reason, CancellationToken cancellationToken)
-    {
-        return hub.Clients.Group(GuestHub.KioskGroup(kid)).SendAsync("sessionEnded", new { kid, sessionId, reason }, cancellationToken);
     }
 
     private static bool TryParseKid(JsonElement value, out int kid)
