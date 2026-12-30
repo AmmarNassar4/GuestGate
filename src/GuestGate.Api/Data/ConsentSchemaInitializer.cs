@@ -58,6 +58,16 @@ IF COL_LENGTH(N'dbo.ConsentRequests', N'TemplateLayoutJson') IS NULL
 BEGIN
     ALTER TABLE [dbo].[ConsentRequests] ADD [TemplateLayoutJson] nvarchar(max) NULL;
 END
+
+IF COL_LENGTH(N'dbo.ConsentRequests', N'Kind') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[ConsentRequests] ADD [Kind] nvarchar(20) NULL;
+END
+
+IF COL_LENGTH(N'dbo.ConsentRequests', N'TextsJson') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[ConsentRequests] ADD [TextsJson] nvarchar(max) NULL;
+END
 ");
 
         // LOCK_TIMEOUT keeps a blocked CREATE INDEX from queueing a Sch-M lock behind

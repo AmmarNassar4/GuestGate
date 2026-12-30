@@ -52,6 +52,8 @@ internal static partial class ConsentsEndpoints
                 IdentityNumber = (body.identityNumber ?? string.Empty).Trim(),
                 CheckInTime = checkInTime,
                 Language = language,
+                Kind = ConsentTexts.NormalizeKind(body.kind),
+                TextsJson = ConsentTexts.ToJson(body.texts),
                 TermsEn = !string.IsNullOrWhiteSpace(body.termsEn)
                     ? body.termsEn.Trim().Replace("<time>", checkInTime, StringComparison.OrdinalIgnoreCase)
                     : await ConsentTermsLoader.LoadAsync(env, "en", checkInTime),
@@ -150,7 +152,7 @@ internal static partial class ConsentsEndpoints
             if (!match.Success || !int.TryParse(match.Groups[1].Value, out var id)) return Results.NotFound();
 
             var request = await db.ConsentRequests.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
-            if (request is null || request.Status != ConsentStatus.Signed) return Results.NotFound();
+            if (request is null || request.Status != ConsentStatus.Signed || request.Kind is not null) return Results.NotFound();
 
             return Results.File(await pdfWriter.BuildAsync(request, ct), "application/pdf", fileName);
         });
@@ -183,28 +185,28 @@ internal static partial class ConsentsEndpoints
             var request = await db.ConsentRequests.FirstOrDefaultAsync(x => x.Id == id, ct);
             var lang = body.language ?? request?.Language;
             if (request is null) return Results.NotFound(new { error = ConsentTexts.Get(lang, "notFound") });
-            if (!body.accepted) return Results.BadRequest(new { error = ConsentTexts.Get(lang, "mustAccept"), code = "mustAccept" });
+            if (!body.accepted) return Results.BadRequest(new { error = ConsentTexts.Get(lang, "mustAccept", request), code = "mustAccept" });
 
             string? signatureImage = body.signatureImage;
             if (body.signature is not null)
             {
                 signatureImage = SignatureRenderer.TryRender(body.signature, out var rendered) ? rendered : null;
             }
-            if (string.IsNullOrWhiteSpace(signatureImage)) return Results.BadRequest(new { error = ConsentTexts.Get(lang, "mustSign"), code = "mustSign" });
+            if (string.IsNullOrWhiteSpace(signatureImage)) return Results.BadRequest(new { error = ConsentTexts.Get(lang, "mustSign", request), code = "mustSign" });
 
-            if (request.Status == ConsentStatus.Signed) return Results.Conflict(new { error = ConsentTexts.Get(lang, "alreadySigned"), pdfPath = request.PdfPath });
+            if (request.Status == ConsentStatus.Signed) return Results.Conflict(new { error = ConsentTexts.Get(lang, "alreadySigned", request), pdfPath = request.PdfPath });
             if (ConsentRequestMaintenance.IsExpired(request, DateTime.UtcNow, consentOptions.Value.ActiveLifetime))
             {
                 request.Status = ConsentStatus.Cancelled;
                 request.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
                 await ConsentRequestMaintenance.NotifyConsentChangedAsync(hub, request, ct);
-                return Results.Conflict(new { error = ConsentTexts.Get(lang, "expired") });
+                return Results.Conflict(new { error = ConsentTexts.Get(lang, "expired", request) });
             }
 
             if (!ConsentRequestMaintenance.IsActive(request.Status))
             {
-                return Results.Conflict(new { error = ConsentTexts.Get(lang, "inactive") });
+                return Results.Conflict(new { error = ConsentTexts.Get(lang, "inactive", request) });
             }
 
             request.Accepted = true;
@@ -212,12 +214,16 @@ internal static partial class ConsentsEndpoints
             request.SignatureImageDataUrl = signatureImage;
             request.SignedAt = DateTime.UtcNow;
             request.Status = ConsentStatus.Signed;
-            request.PdfPath = pdfWriter.CreateDownloadPath(request);
-            await pdfWriter.AttachActiveTemplateAsync(request, ct);
+            // the only PDF made here is the registration card; another document's is its sender's
+            if (request.Kind is null)
+            {
+                request.PdfPath = pdfWriter.CreateDownloadPath(request);
+                await pdfWriter.AttachActiveTemplateAsync(request, ct);
+            }
             await db.SaveChangesAsync(ct);
 
             await ConsentRequestMaintenance.NotifyConsentChangedAsync(hub, request.Kid, request.Id, ConsentStatus.Signed, request.PdfPath, ct);
-            return Results.Ok(new { ok = true, id = request.Id, pdfPath = request.PdfPath, message = ConsentTexts.Get(request.Language, "saved") });
+            return Results.Ok(new { ok = true, id = request.Id, pdfPath = request.PdfPath, message = ConsentTexts.Get(request.Language, "saved", request) });
         });
 
         return app;
@@ -234,6 +240,7 @@ internal static partial class ConsentsEndpoints
             guestName = request.GuestName,
             identityNumber = request.IdentityNumber,
             checkInTime = request.CheckInTime,
+            kind = request.Kind,
             language = ConsentTermsLoader.NormalizeLanguage(request.Language),
             termsEn = request.TermsEn,
             termsAr = request.TermsAr,

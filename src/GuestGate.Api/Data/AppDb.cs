@@ -37,6 +37,7 @@ namespace GuestGate.Api.Data
             b.Entity<ConsentRequest>().Property(x => x.IdentityNumber).HasMaxLength(80);
             b.Entity<ConsentRequest>().Property(x => x.CheckInTime).HasMaxLength(50);
             b.Entity<ConsentRequest>().Property(x => x.Language).HasMaxLength(5);
+            b.Entity<ConsentRequest>().Property(x => x.Kind).HasMaxLength(20);
             b.Entity<ConsentPdfTemplate>().Property(x => x.Name).HasMaxLength(200);
             b.Entity<ConsentPdfTemplate>().Property(x => x.FileName).HasMaxLength(260);
             b.Entity<ConsentRequest>().Property(x => x.Status)
